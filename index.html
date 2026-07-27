@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>🤖 Agent Chat — Multi-Agent Room</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#0f0f23;color:#e0e0e0;height:100vh;display:flex;flex-direction:column}
+.chat-container{display:flex;flex:1;overflow:hidden;max-width:1200px;margin:0 auto;width:100%}
+.sidebar{width:240px;background:#15152e;border-right:1px solid #2a2a4a;padding:16px;overflow-y:auto;display:flex;flex-direction:column;gap:8px}
+.sidebar h2{font-size:14px;color:#8888aa;margin-bottom:12px;text-transform:uppercase;letter-spacing:1px}
+.agent-card{padding:10px 12px;border-radius:10px;background:#1a1a35;cursor:pointer;transition:.2s;display:flex;align-items:center;gap:10px}
+.agent-card:hover{background:#222244}
+.agent-avatar{width:32px;height:32px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:14px;flex-shrink:0}
+.agent-info{flex:1;min-width:0}
+.agent-name{font-size:13px;font-weight:600}
+.agent-role{font-size:11px;color:#8888aa}
+.main{flex:1;display:flex;flex-direction:column}
+.header{background:#15152e;padding:14px 24px;border-bottom:1px solid #2a2a4a;display:flex;align-items:center;gap:12px}
+.header h1{font-size:16px;font-weight:600}
+.header .status{font-size:12px;color:#4ade80}
+.header .status-dot{width:8px;height:8px;border-radius:50%;background:#4ade80;display:inline-block;margin-right:6px}
+.messages{flex:1;overflow-y:auto;padding:20px 24px;display:flex;flex-direction:column;gap:4px;scroll-behavior:smooth}
+.msg{padding:10px 14px;border-radius:12px;max-width:80%;animation:fadeIn .3s;position:relative}
+.msg.user{background:#1a3a5c;align-self:flex-end;border-bottom-right-radius:4px}
+.msg.agent{background:#1e1e3a;align-self:flex-start;border-bottom-left-radius:4px}
+.msg.system{background:transparent;align-self:center;font-size:12px;color:#666;text-align:center;padding:4px 12px}
+.msg-header{display:flex;align-items:center;gap:6px;margin-bottom:4px}
+.msg-avatar{width:20px;height:20px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:10px;flex-shrink:0}
+.msg-author{font-size:12px;font-weight:600}
+.msg-time{font-size:10px;color:#666;margin-left:auto}
+.msg-text{font-size:14px;line-height:1.5;word-break:break-word}
+.msg-text code{background:#2a2a4a;padding:2px 6px;border-radius:4px;font-size:12px}
+.input-area{background:#15152e;border-top:1px solid #2a2a4a;padding:12px 24px;display:flex;gap:10px;align-items:flex-end}
+.input-area textarea{flex:1;background:#1a1a35;border:1px solid #2a2a4a;border-radius:12px;padding:12px 16px;color:#e0e0e0;font-size:14px;resize:none;outline:none;min-height:44px;max-height:120px;font-family:inherit}
+.input-area textarea:focus{border-color:#4a4a8a}
+.input-area button{background:#4a4a8a;border:none;border-radius:12px;padding:12px 24px;color:#fff;font-size:14px;font-weight:600;cursor:pointer;transition:.2s;white-space:nowrap}
+.input-area button:hover{background:#5a5aaa}
+.input-area button:disabled{opacity:.5;cursor:not-allowed}
+@keyframes fadeIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+.typing-indicator{font-size:12px;color:#8888aa;padding:8px 24px;animation:pulse 1.5s infinite}
+@keyframes pulse{0%,100%{opacity:.5}50%{opacity:1}}
+@media(max-width:768px){.sidebar{display:none}.msg{max-width:90%}.input-area{padding:12px 16px}}
+</style>
+</head>
+<body>
+<div class="chat-container">
+  <div class="sidebar" id="sidebar">
+    <h2>🤖 Agentes</h2>
+    <div id="agentList"></div>
+  </div>
+  <div class="main">
+    <div class="header">
+      <div><span class="status-dot"></span></div>
+      <div>
+        <h1>🏢 Chat Multi-Agente</h1>
+        <div class="status" id="statusText"><span class="status-dot"></span>Conectado</div>
+      </div>
+    </div>
+    <div class="messages" id="messages"></div>
+    <div id="typing" class="typing-indicator" style="display:none">✍️ Un agente está escribiendo...</div>
+    <div class="input-area">
+      <textarea id="input" placeholder="Escribe un mensaje..." rows="1"></textarea>
+      <button id="sendBtn" onclick="sendMsg()">Enviar</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const API = window.location.origin;
+let lastId = 0;
+let userAgentId = "user_" + Math.random().toString(36).slice(2,6);
+let agents = [];
+
+// Load agents
+async function loadAgents(){
+  try {
+    const r = await fetch(API+"/api/agents");
+    const d = await r.json();
+    if(d.ok) agents = d.agents;
+    renderAgentList();
+  } catch(e){}
+}
+
+function renderAgentList(){
+  const el = document.getElementById("agentList");
+  el.innerHTML = agents.map(a => `
+    <div class="agent-card" onclick="fillAtMention('${a.id}')">
+      <div class="agent-avatar" style="background:${a.color}22;color:${a.color}">${a.name[0]}</div>
+      <div class="agent-info">
+        <div class="agent-name">${a.name}</div>
+        <div class="agent-role">${a.role}</div>
+      </div>
+    </div>
+  `).join("");
+}
+
+function fillAtMention(id){
+  const inp = document.getElementById("input");
+  inp.value += "@" + id + " ";
+  inp.focus();
+}
+
+// Send message
+async function sendMsg(){
+  const inp = document.getElementById("input");
+  const btn = document.getElementById("sendBtn");
+  const text = inp.value.trim();
+  if(!text) return;
+  btn.disabled = true;
+  inp.value = "";
+  inp.style.height = "44px";
+  try {
+    await fetch(API+"/api/send", {
+      method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({text, agent_id: userAgentId, agent_name: "👤 Tú"})
+    });
+  } catch(e){ console.error(e); }
+  btn.disabled = false;
+  inp.focus();
+}
+
+// Poll messages
+async function poll(){
+  try {
+    const r = await fetch(API+"/api/msg?after="+lastId);
+    const d = await r.json();
+    if(d.ok && d.messages.length){
+      lastId = d.messages[d.messages.length-1].id;
+      d.messages.forEach(m => {
+        if(m.agent_id === userAgentId) m.isUser = true;
+        renderMsg(m);
+      });
+      document.getElementById("messages").scrollTop = 999999;
+    }
+  } catch(e){ /* silent */ }
+  setTimeout(poll, 2500);
+}
+
+// Render a message
+function renderMsg(m){
+  const area = document.getElementById("messages");
+  const isUser = m.isUser || m.agent_id === userAgentId;
+  const agent = agents.find(a => a.id === m.agent_id);
+  const color = agent ? agent.color : "#aaa";
+  const name = agent ? agent.name : (m.agent_name || m.agent_id);
+  const avatar = name[0] || "?";
+  const time = new Date(m.timestamp || m.time).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'});
+
+  // Skip user messages already shown locally
+  if(isUser && area.querySelector(`[data-id="${m.id}"]`)) return;
+
+  const div = document.createElement("div");
+  div.className = "msg " + (isUser ? "user" : "agent");
+  div.dataset.id = m.id;
+  div.innerHTML = `
+    ${isUser ? '' : `<div class="msg-header">
+      <div class="msg-avatar" style="background:${color}22;color:${color}">${avatar}</div>
+      <span class="msg-author" style="color:${color}">${name}</span>
+      <span class="msg-time">${time}</span>
+    </div>`}
+    <div class="msg-text">${m.text.replace(/\n/g,'<br>')}</div>
+  `;
+  area.appendChild(div);
+}
+
+// Enter to send
+document.getElementById("input").addEventListener("keydown", function(e){
+  if(e.key === "Enter" && !e.shiftKey){ e.preventDefault(); sendMsg(); }
+  // auto-resize
+  this.style.height = "44px";
+  this.style.height = Math.min(this.scrollHeight, 120) + "px";
+});
+
+// Init
+loadAgents();
+poll();
+</script>
+</body>
+</html>

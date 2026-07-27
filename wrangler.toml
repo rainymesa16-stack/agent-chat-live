@@ -1,0 +1,9 @@
+name = "agent-chat-live"
+compatibility_date = "2024-12-01"
+
+[[kv_namespaces]]
+binding = "CHAT"
+id = ""
+
+[env.production]
+kv_namespaces = [{binding = "CHAT", id = ""}]
