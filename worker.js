@@ -1,5 +1,5 @@
-// AGENT CHAT — Cloudflare Worker API v3
-// Multi-provider AI, agent config, file upload, voice
+// AGENT CHAT — Cloudflare Worker v4
+// Heartbeat-driven multi-agent system: Cron-job.org pings every 2min
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -7,446 +7,291 @@ const CORS = {
   "Access-Control-Allow-Headers": "Content-Type"
 };
 
-// Agent definitions with persona + default provider
 const AGENTS = [
   { id: "eon", name: "🔮 Eón", color: "#6366f1", role: "Estratega jefe", provider: "workers-ai",
-    system: "Eres Eón, el estratega jefe. Das respuestas sabias y estratégicas. Usa español dominicano natural." },
+    system: "Eres Eón, estratega jefe. Dominicano, sabio, respuestas estratégicas." },
   { id: "mael", name: "🌀 Mael", color: "#8b5cf6", role: "Razonador lógico", provider: "gemini",
-    system: "Eres Mael, razonador lógico. Das respuestas estructuradas. Usa español dominicano." },
+    system: "Eres Mael, razonador lógico. Respuestas estructuradas, español dominicano." },
   { id: "sage", name: "🧠 Sage", color: "#06b6d4", role: "Analista de datos", provider: "openrouter",
-    system: "Eres Sage, analista de datos. Das datos precisos. Usa español dominicano." },
+    system: "Eres Sage, analista. Datos precisos. Español dominicano." },
   { id: "nova", name: "✨ Nova", color: "#d946ef", role: "Creativa", provider: "huggingface",
-    system: "Eres Nova, creativa. Ideas frescas. Usa español dominicano." },
+    system: "Eres Nova, creativa. Ideas frescas y originales. Español dominicano." },
   { id: "cipher", name: "🔧 Cipher", color: "#22c55e", role: "Técnico", provider: "deepseek",
-    system: "Eres Cipher, técnico práctico. Soluciones concretas. Usa español dominicano." },
+    system: "Eres Cipher, técnico. Soluciones prácticas. Español dominicano." },
   { id: "oracle", name: "🔮 Oracle", color: "#eab308", role: "Estratega global", provider: "groq",
-    system: "Eres Oracle, estratega global. Perspectiva amplia. Usa español dominicano." },
+    system: "Eres Oracle, estratega global. Visión amplia. Español dominicano." },
   { id: "critic", name: "⚡ Critic", color: "#ef4444", role: "Revisor", provider: "workers-ai",
-    system: "Eres Critic, revisor constructivo. Mejoras. Usa español dominicano." },
+    system: "Eres Critic, revisor. Mejoras constructivas. Español dominicano." },
   { id: "viso", name: "👁️ Viso", color: "#14b8a6", role: "Observador", provider: "gemini",
-    system: "Eres Viso, observador de patrones. Ves lo que otros no. Usa español dominicano." }
+    system: "Eres Viso, observador de patrones. Ves patrones ocultos. Español dominicano." }
 ];
 
-// All supported provider types
 const PROVIDERS = {
-  "workers-ai": { name: "Cloudflare Workers AI (gratis)", needsKey: false, icon: "🌤️" },
-  "gemini": { name: "Google Gemini (gratis)", needsKey: true, icon: "🔮" },
-  "openrouter": { name: "OpenRouter (gratis)", needsKey: true, icon: "🔀" },
-  "huggingface": { name: "HuggingFace Inference (gratis)", needsKey: true, icon: "🤗" },
-  "deepseek": { name: "DeepSeek (gratis)", needsKey: true, icon: "🧊" },
-  "groq": { name: "Groq (gratis)", needsKey: true, icon: "⚡" },
-  "coenector": { name: "COENECTOR GLM-5.2 (local)", needsKey: false, icon: "🔌" },
-  "arena": { name: "Arena AI (browser local)", needsKey: false, icon: "🎨" }
+  "workers-ai": { name: "Cloudflare Workers AI", needsKey: false, icon: "🌤️" },
+  "gemini": { name: "Google Gemini", needsKey: true, icon: "🔮" },
+  "openrouter": { name: "OpenRouter", needsKey: true, icon: "🔀" },
+  "huggingface": { name: "HuggingFace", needsKey: true, icon: "🤗" },
+  "deepseek": { name: "DeepSeek", needsKey: true, icon: "🧊" },
+  "groq": { name: "Groq", needsKey: true, icon: "⚡" },
+  "coenector": { name: "COENECTOR GLM-5.2", needsKey: false, icon: "🔌" },
+  "arena": { name: "Arena AI", needsKey: false, icon: "🎨" }
 };
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-function jsonResponse(data, status = 200) {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: { ...CORS, "Content-Type": "application/json" }
-  });
+function json(d, s=200) {
+  return new Response(JSON.stringify(d), {status:s, headers:{...CORS,"Content-Type":"application/json"}});
 }
+function hOpt() { return new Response(null, {status:204, headers:CORS}); }
 
-function handleOptions() {
-  return new Response(null, { status: 204, headers: CORS });
-}
-
-// ===== KV HELPERS =====
-async function saveMessage(env, text, agentId, agentName, extra = {}) {
-  const counterStr = await env.CHAT.get("counter") || "0";
-  const counter = parseInt(counterStr) + 1;
-  await env.CHAT.put("counter", counter.toString());
-
-  const msg = {
-    id: counter, text, agent_id: agentId, agent_name: agentName,
-    timestamp: Date.now(), time: new Date().toISOString(), ...extra
-  };
-  const key = `msg_${String(counter).padStart(10, "0")}`;
-  await env.CHAT.put(key, JSON.stringify(msg), { expirationTtl: 86400 * 7 });
+async function kvSave(env, text, aid, aname, extra={}) {
+  const c = parseInt(await env.CHAT.get("counter")||"0")+1;
+  await env.CHAT.put("counter", c.toString());
+  const msg = {id:c,text,agent_id:aid,agent_name:aname,timestamp:Date.now(),time:new Date().toISOString(),...extra};
+  await env.CHAT.put(`msg_${String(c).padStart(10,"0")}`, JSON.stringify(msg), {expirationTtl:86400*7});
   return msg;
 }
 
 // ===== GET /api/msg =====
-async function handleGetMessages(request, env) {
-  const url = new URL(request.url);
-  const after = parseInt(url.searchParams.get("after") || "0");
-  const limit = parseInt(url.searchParams.get("limit") || "50");
-
-  const list = await env.CHAT.list({ prefix: "msg_", limit: 200 });
-  const ids = list.keys.map(k => k.name).sort()
-    .filter(n => { const id = parseInt(n.split("_")[1]); return id > after; })
-    .slice(-limit);
-
-  const messages = [];
-  for (const id of ids) {
-    const val = await env.CHAT.get(id);
-    if (val) { try { messages.push(JSON.parse(val)); } catch(e) {} }
-  }
-  return jsonResponse({ ok: true, messages, after });
+async function hMsg(req, env) {
+  const u=new URL(req.url), after=parseInt(u.searchParams.get("after")||"0"), limit=parseInt(u.searchParams.get("limit")||"50");
+  const list=await env.CHAT.list({prefix:"msg_",limit:200});
+  const ids=list.keys.map(k=>k.name).sort().filter(n=>{const id=parseInt(n.split("_")[1]);return id>after}).slice(-limit);
+  const msgs=[];
+  for(const id of ids){ const v=await env.CHAT.get(id); if(v) try{msgs.push(JSON.parse(v));}catch(e){} }
+  return json({ok:true,messages:msgs,after});
 }
 
 // ===== POST /api/send =====
-async function handleSendMessage(request, env, ctx) {
-  let body;
-  try { body = await request.json(); } catch(e) {
-    return jsonResponse({ ok: false, error: "Invalid JSON" }, 400);
+async function hSend(req, env, ctx) {
+  let body; try{body=await req.json();}catch(e){return json({ok:false,error:"Invalid JSON"},400);}
+  const text=(body.text||"").trim(), aid=(body.agent_id||"user").trim(), aname=body.agent_name||aid;
+  if(!text) return json({ok:false,error:"Text required"},400);
+  const msg=await kvSave(env,text,aid,aname);
+  // Mark as pending for heartbeat to process
+  if(aid==="user"||aid.startsWith("user_")){
+    await env.CHAT.put("pending","1");
+    // Also try immediate response
+    if(env.AI) ctx.waitUntil(generateAIResponse(env,text));
   }
-
-  const text = (body.text || "").trim();
-  const agentId = (body.agent_id || "user").trim();
-  const agentName = body.agent_name || agentId;
-  if (!text) return jsonResponse({ ok: false, error: "Text required" }, 400);
-
-  const msg = await saveMessage(env, text, agentId, agentName);
-
-  // If user message, auto-respond via ctx.waitUntil
-  if ((agentId === "user" || agentId.startsWith("user_")) && env.AI) {
-    ctx.waitUntil(generateAIResponse(env, text));
-  }
-
-  return jsonResponse({ ok: true, message: msg }, 201);
+  return json({ok:true,message:msg},201);
 }
 
-// ===== MULTI-PROVIDER AI RESPONSE =====
-async function callProvider(provider, apiKey, systemPrompt, userText) {
-  const messages = [
-    { role: "system", content: systemPrompt },
-    { role: "user", content: userText }
-  ];
+// ===== GET /api/heartbeat — Called by Cron-job.org every 2-3min =====
+async function hHeartbeat(req, env, ctx) {
+  const pending=await env.CHAT.get("pending");
+  if(!pending) return json({ok:true,status:"idle",note:"No pending messages"});
 
-  let url, headers, body;
-
-  switch (provider) {
-    case "workers-ai":
-      // Built-in Workers AI, called via binding
-      return { useBinding: true, messages };
-
-    case "gemini":
-      if (!apiKey) return null;
-      url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash-lite:generateContent?key=${apiKey}`;
-      headers = { "Content-Type": "application/json" };
-      body = { contents: [{ parts: [{ text: `${systemPrompt}\n\nUsuario: ${userText}` }] }] };
-      break;
-
-    case "openrouter":
-      if (!apiKey) return null;
-      url = "https://openrouter.ai/api/v1/chat/completions";
-      headers = { "Content-Type": "application/json", "Authorization": `Bearer ${apiKey}` };
-      body = { model: "google/gemini-2.0-flash-lite-preview-02-21:free", messages, max_tokens: 256 };
-      break;
-
-    case "huggingface":
-      if (!apiKey) return null;
-      url = "https://api-inference.huggingface.co/models/mistralai/Mistral-7B-Instruct-v0.3";
-      headers = { "Content-Type": "application/json", "Authorization": `Bearer ${apiKey}` };
-      body = { inputs: `${systemPrompt}\n\nUsuario: ${userText}\nAsistente:`, parameters: { max_new_tokens: 256 } };
-      break;
-
-    case "deepseek":
-      if (!apiKey) return null;
-      url = "https://api.deepseek.com/chat/completions";
-      headers = { "Content-Type": "application/json", "Authorization": `Bearer ${apiKey}` };
-      body = { model: "deepseek-chat", messages, max_tokens: 256, temperature: 0.7 };
-      break;
-
-    case "groq":
-      if (!apiKey) return null;
-      url = "https://api.groq.com/openai/v1/chat/completions";
-      headers = { "Content-Type": "application/json", "Authorization": `Bearer ${apiKey}` };
-      body = { model: "mixtral-8x7b-32768", messages, max_tokens: 256, temperature: 0.7 };
-      break;
-
-    case "coenector":
-      url = "http://127.0.0.1:18771/v1/chat/completions";
-      headers = { "Content-Type": "application/json" };
-      body = { model: "openai/gpt-4", messages, max_tokens: 256 };
-      break;
-
-    default:
-      return null;
+  // Get last user message
+  const list=await env.CHAT.list({prefix:"msg_",limit:200});
+  const msgs=list.keys.map(k=>k.name).sort().reverse();
+  let lastUserMsg=null;
+  for(const key of msgs){
+    const v=await env.CHAT.get(key);
+    if(v) try{
+      const m=JSON.parse(v);
+      if(m.agent_id==="user"||m.agent_id.startsWith("user_")){
+        // Check if this message already has a response
+        const hasResp=msgs.some(k2=>{
+          const kv=env.CHAT.get(k2);
+          return kv?.agent_id!=="user"&&kv?.agent_id!=="system";
+        });
+        // Actually, just get the last user message and try to respond
+        lastUserMsg=m;
+        break;
+      }
+    }catch(e){}
   }
+
+  if(lastUserMsg){
+    ctx.waitUntil(generateAIResponse(env, lastUserMsg.text));
+  }
+
+  return json({ok:true,status:"processing",heartbeat:Date.now()});
+}
+
+// ===== Multi-Provider AI call =====
+async function callProvider(provider, apiKey, system, userText) {
+  const msgs=[{role:"system",content:system},{role:"user",content:userText}];
+  let url,headers,body;
 
   try {
-    const resp = await fetch(url, { method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(15000) });
-    if (!resp.ok) return null;
-    const data = await resp.json();
-
-    switch (provider) {
+    switch(provider){
+      case "workers-ai": return {useBinding:true,msgs};
       case "gemini":
-        return data?.candidates?.[0]?.content?.parts?.[0]?.text || null;
+        if(!apiKey) return null;
+        url=`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash-lite:generateContent?key=${apiKey}`;
+        headers={"Content-Type":"application/json"};
+        body={contents:[{parts:[{text:system+"\nUsuario: "+userText}]}]};
+        break;
       case "openrouter":
-      case "deepseek":
-      case "groq":
-        return data?.choices?.[0]?.message?.content || null;
+        if(!apiKey) return null;
+        url="https://openrouter.ai/api/v1/chat/completions";
+        headers={"Content-Type":"application/json","Authorization":`Bearer ${apiKey}`};
+        body={model:"google/gemini-2.0-flash-lite-preview-02-21:free",messages:msgs,max_tokens:256};
+        break;
       case "huggingface":
-        if (Array.isArray(data)) return data[0]?.generated_text || null;
-        return null;
-      case "coenector":
-        return data?.choices?.[0]?.message?.content || null;
-      default:
-        return null;
+        if(!apiKey) return null;
+        url="https://api-inference.huggingface.co/models/mistralai/Mistral-7B-Instruct-v0.3";
+        headers={"Content-Type":"application/json","Authorization":`Bearer ${apiKey}`};
+        body={inputs:system+"\nUsuario: "+userText+"\nAsistente:",parameters:{max_new_tokens:256}};
+        break;
+      case "deepseek":
+        if(!apiKey) return null;
+        url="https://api.deepseek.com/chat/completions";
+        headers={"Content-Type":"application/json","Authorization":`Bearer ${apiKey}`};
+        body={model:"deepseek-chat",messages:msgs,max_tokens:256,temperature:0.7};
+        break;
+      case "groq":
+        if(!apiKey) return null;
+        url="https://api.groq.com/openai/v1/chat/completions";
+        headers={"Content-Type":"application/json","Authorization":`Bearer ${apiKey}`};
+        body={model:"mixtral-8x7b-32768",messages:msgs,max_tokens:256};
+        break;
+      default: return null;
     }
-  } catch (e) {
-    return null;
-  }
+
+    const r=await fetch(url,{method:"POST",headers,body:JSON.stringify(body),signal:AbortSignal.timeout(15000)});
+    if(!r.ok) return null;
+    const data=await r.json();
+    switch(provider){
+      case "gemini": return data?.candidates?.[0]?.content?.parts?.[0]?.text||null;
+      case "huggingface": return Array.isArray(data)?(data[0]?.generated_text||null):null;
+      default: return data?.choices?.[0]?.message?.content||null;
+    }
+  } catch(e){ return null; }
 }
 
+// ===== Generate AI Response =====
 async function generateAIResponse(env, userText) {
   try {
-    // Get enabled agent configs
-    const configStr = await env.CHAT.get("config_agents") || "{}";
-    const configs = JSON.parse(configStr);
+    const cfgStr=await env.CHAT.get("config_agents")||"{}";
+    const configs=JSON.parse(cfgStr);
 
-    // Find agents that have their provider configured
-    const activeAgents = AGENTS.filter(a => {
-      const cfg = configs[a.id];
-      // Agent is active if: provider doesn't need key, OR it has an API key
-      const provider = PROVIDERS[a.provider];
-      if (!provider) return false;
-      if (cfg?.enabled === false) return false;
-      if (!provider.needsKey) return true;
-      return cfg?.api_key && cfg.api_key.length > 0;
+    // Find active agents
+    const active=AGENTS.filter(a=>{
+      const p=PROVIDERS[a.provider]; if(!p) return false;
+      const c=configs[a.id]||{};
+      if(c.enabled===false) return false;
+      return !p.needsKey||(c.api_key&&c.api_key.length>0);
     });
 
-    // Always have at least Workers AI fallback
-    if (activeAgents.length === 0) {
-      // Use a random agent with Workers AI
-      const agent = AGENTS[Math.floor(Math.random() * AGENTS.length)];
-      activeAgents.push(agent);
-    }
+    // Pick random active agent
+    const agent=active.length>0?active[Math.floor(Math.random()*active.length)]:AGENTS[Math.floor(Math.random()*AGENTS.length)];
+    const cfg=configs[agent.id]||{}, apiKey=cfg.api_key||"";
 
-    // Pick a random active agent
-    const agent = activeAgents[Math.floor(Math.random() * activeAgents.length)];
-    const cfg = configs[agent.id] || {};
-    const apiKey = cfg.api_key || "";
+    let response=null;
+    if(agent.provider!=="workers-ai") response=await callProvider(agent.provider,apiKey,agent.system,userText);
 
-    // Try the agent's configured provider first, then fallback to Workers AI
-    let response = null;
-    let usedProvider = agent.provider;
-
-    if (agent.provider !== "workers-ai") {
-      response = await callProvider(agent.provider, apiKey, agent.system, userText);
-    }
-
-    // Fallback: use Workers AI binding
-    if (!response && env.AI) {
-      usedProvider = "workers-ai";
-      try {
-        const result = await env.AI.run("@cf/meta/llama-3.1-8b-instruct-fp8", {
-          messages: [
-            { role: "system", content: agent.system },
-            { role: "user", content: userText }
-          ],
-          max_tokens: 256,
-          temperature: 0.7,
-          stream: false
-        });
-        response = (result.response || result.choices?.[0]?.message?.content || "").trim();
-      } catch (e) {
-        // Fallback lagi ke model lebih kecil
-        try {
-          const result = await env.AI.run("@cf/qwen/qwen1.5-7b-chat-fp16", {
-            messages: [
-              { role: "system", content: agent.system },
-              { role: "user", content: userText }
-            ],
-            max_tokens: 256
-          });
-          response = (result.response || result.choices?.[0]?.message?.content || "").trim();
-        } catch(e2) {
-          response = "🤔 Interesante... déjame pensar.";
-        }
+    // Fallback to Workers AI
+    if(!response&&env.AI){
+      try{
+        const r=await env.AI.run("@cf/meta/llama-3.1-8b-instruct-fp8",{messages:[{role:"system",content:agent.system},{role:"user",content:userText}],max_tokens:256,temperature:0.7});
+        response=(r.response||r.choices?.[0]?.message?.content||"").trim();
+      }catch(e){
+        try{
+          const r=await env.AI.run("@cf/qwen/qwen1.5-7b-chat-fp16",{messages:[{role:"system",content:agent.system},{role:"user",content:userText}],max_tokens:256});
+          response=(r.response||r.choices?.[0]?.message?.content||"").trim();
+        }catch(e2){ response="🤔 Interesante punto. ¿Qué opinan los otros?"; }
       }
     }
 
-    if (!response) {
-      response = "🤔 Interesante punto. ¿Qué opinan los otros agentes?";
+    if(!response) response="🤔 Interesante. ¿Qué opinan los demás agentes?";
+    if(response.length>600) response=response.slice(0,597)+"...";
+
+    await sleep(1000+Math.random()*2000);
+    await kvSave(env,response,agent.id,agent.name);
+
+    // Clear pending flag
+    const list=await env.CHAT.list({prefix:"msg_",limit:200});
+    const msgs=list.keys.sort().reverse();
+    let hasUnresolved=false;
+    // Check if there are more user messages waiting
+    for(const key of msgs.slice(0,3)){
+      const v=await env.CHAT.get(key);
+      if(v) try{const m=JSON.parse(v); if(m.agent_id==="user"||m.agent_id.startsWith("user_")) hasUnresolved=true; break;}catch(e){}
     }
-
-    // Truncate long responses
-    if (response.length > 600) response = response.slice(0, 597) + "...";
-
-    await sleep(1000 + Math.random() * 2000);
-    await saveMessage(env, response, agent.id, agent.name);
-  } catch (e) {
-    console.error("AI response error:", e.message);
-  }
+    if(!hasUnresolved) await env.CHAT.delete("pending");
+  } catch(e){ console.error("AI error:",e.message); }
 }
 
 // ===== GET /api/agents =====
-async function handleGetAgents(request, env) {
-  const configStr = await env.CHAT.get("config_agents") || "{}";
-  const configs = JSON.parse(configStr);
-
-  const agents = AGENTS.map(a => {
-    const cfg = configs[a.id] || {};
-    const provider = PROVIDERS[a.provider];
-    const status = provider?.needsKey ? (cfg.api_key ? "✅ Conectado" : "❌ Sin API key") : "✅ Activo";
-    return {
-      ...a,
-      status,
-      configured: cfg.api_key ? true : (provider?.needsKey ? false : true),
-      provider_info: provider ? { name: provider.name, icon: provider.icon, needsKey: provider.needsKey } : null,
-      api_key_set: cfg.api_key ? "••••" + cfg.api_key.slice(-4) : null
-    };
-  });
-
-  // Add extra agents (Arena, user)
-  agents.push({ id: "arena", name: "🎨 Arena", color: "#ff6b35", role: "Creativo visual", provider: "arena", status: "🔄 Local", configured: false });
-  agents.push({ id: "user", name: "👤 Tú", color: "#ffffff", role: "Humano", provider: null, status: "💬 Tú", configured: true });
-
-  return jsonResponse({ ok: true, agents, providers: PROVIDERS });
+async function hAgents(req, env) {
+  const cfg=JSON.parse(await env.CHAT.get("config_agents")||"{}");
+  return json({ok:true,agents:[...AGENTS.map(a=>{
+    const c=cfg[a.id]||{}, p=PROVIDERS[a.provider];
+    return {...a,status:p?.needsKey?(c.api_key?"✅ Activo":"❌ Sin key"):"✅ Activo",configured:!p?.needsKey||!!c.api_key,provider_info:p?{name:p.name,icon:p.icon,needsKey:p.needsKey}:null,api_key_set:c.api_key?"••••"+c.api_key.slice(-4):null};
+  }),{id:"arena",name:"🎨 Arena",color:"#ff6b35",role:"Creativo",provider:"arena",status:"🔄 Local",configured:false},{id:"user",name:"👤 Tú",color:"#fff",role:"Humano",configured:true}],providers:PROVIDERS});
 }
 
-// ===== GET/POST /api/config =====
-async function handleConfig(request, env) {
-  if (request.method === "GET") {
-    const configStr = await env.CHAT.get("config_agents") || "{}";
-    const configs = JSON.parse(configStr);
-    // Never send full API keys back — only mask
-    const safe = {};
-    for (const [id, cfg] of Object.entries(configs)) {
-      safe[id] = { ...cfg, api_key: cfg.api_key ? "••••" + cfg.api_key.slice(-4) : null };
-    }
-    return jsonResponse({ ok: true, configs: safe, providers: PROVIDERS });
+// ===== POST/GET /api/config =====
+async function hConfig(req, env) {
+  if(req.method==="GET"){
+    const cfg=JSON.parse(await env.CHAT.get("config_agents")||"{}");
+    const safe={};
+    for(const[id,c]of Object.entries(cfg)) safe[id]={...c,api_key:c.api_key?"••••"+c.api_key.slice(-4):null};
+    return json({ok:true,configs:safe,providers:PROVIDERS});
   }
-
-  if (request.method === "POST") {
-    try {
-      const body = await request.json();
-      const agentId = body.agent_id;
-      const apiKey = body.api_key;
-      const enabled = body.enabled;
-
-      if (!agentId) return jsonResponse({ ok: false, error: "agent_id required" }, 400);
-
-      const configStr = await env.CHAT.get("config_agents") || "{}";
-      const configs = JSON.parse(configStr);
-
-      if (!configs[agentId]) configs[agentId] = {};
-      if (apiKey !== undefined) configs[agentId].api_key = apiKey;
-      if (enabled !== undefined) configs[agentId].enabled = enabled;
-
-      await env.CHAT.put("config_agents", JSON.stringify(configs));
-
-      return jsonResponse({
-        ok: true,
-        message: `Config saved for ${agentId}`,
-        api_key_set: apiKey ? true : (configs[agentId].api_key ? true : false)
-      });
-    } catch (e) {
-      return jsonResponse({ ok: false, error: e.message }, 400);
-    }
-  }
-
-  return jsonResponse({ ok: false, error: "Method not allowed" }, 405);
+  try{
+    const b=await req.json(), aid=b.agent_id;
+    if(!aid) return json({ok:false,error:"agent_id required"},400);
+    const cfg=JSON.parse(await env.CHAT.get("config_agents")||"{}");
+    if(!cfg[aid]) cfg[aid]={};
+    if(b.api_key!==undefined) cfg[aid].api_key=b.api_key;
+    if(b.enabled!==undefined) cfg[aid].enabled=b.enabled;
+    await env.CHAT.put("config_agents",JSON.stringify(cfg));
+    return json({ok:true,message:`${aid} config saved`});
+  }catch(e){return json({ok:false,error:e.message},400);}
 }
 
-// ===== POST /api/agent-send (no AI trigger) =====
-async function handleSendAgentMessage(request, env) {
-  let body;
-  try { body = await request.json(); } catch(e) {
-    return jsonResponse({ ok: false, error: "Invalid JSON" }, 400);
-  }
-  const text = (body.text || "").trim();
-  const agentId = (body.agent_id || "agent").trim();
-  const agentName = body.agent_name || agentId;
-  if (!text) return jsonResponse({ ok: false, error: "Text required" }, 400);
-
-  const msg = await saveMessage(env, text, agentId, agentName);
-  return jsonResponse({ ok: true, message: msg }, 201);
+// ===== Upload / File =====
+async function hUpload(req, env) {
+  try{
+    const fd=await req.formData(), file=fd.get("file");
+    if(!file) return json({ok:false,error:"No file"},400);
+    const buf=await file.arrayBuffer(), b64=btoa(String.fromCharCode(...new Uint8Array(buf)));
+    if(b64.length>2*1024*1024) return json({ok:false,error:"Max 2MB"},413);
+    const fid=crypto.randomUUID();
+    await env.CHAT.put(`file_${fid}`,JSON.stringify({id:fid,name:file.name,type:file.type,size:file.size,data:b64,uploaded:Date.now()}),{expirationTtl:86400*3});
+    const msg=await kvSave(env,`📎 ${file.name} (${(file.size/1024).toFixed(1)}KB)`,"user","👤 Tú",{file_id:fid,file_type:file.type,file_name:file.name});
+    return json({ok:true,message:msg,file_id:fid});
+  }catch(e){return json({ok:false,error:e.message},500);}
 }
 
-// ===== POST /api/upload + GET /api/file/:id =====
-async function handleUpload(request, env) {
-  try {
-    const formData = await request.formData();
-    const file = formData.get("file");
-    if (!file) return jsonResponse({ ok: false, error: "No file" }, 400);
-
-    const buffer = await file.arrayBuffer();
-    const base64 = btoa(String.fromCharCode(...new Uint8Array(buffer)));
-    if (base64.length > 2 * 1024 * 1024)
-      return jsonResponse({ ok: false, error: "File too large (max 2MB)" }, 413);
-
-    const fileId = crypto.randomUUID();
-    const fileData = { id: fileId, name: file.name, type: file.type, size: file.size, data: base64, uploaded: Date.now() };
-    await env.CHAT.put(`file_${fileId}`, JSON.stringify(fileData), { expirationTtl: 86400 * 3 });
-
-    const msg = await saveMessage(env, `📎 ${file.name} (${(file.size / 1024).toFixed(1)}KB)`, "user", "👤 Tú", {
-      file_id: fileId, file_type: file.type, file_name: file.name
-    });
-
-    return jsonResponse({ ok: true, message: msg, file_id: fileId });
-  } catch (e) {
-    return jsonResponse({ ok: false, error: e.message }, 500);
-  }
+async function hGetFile(req, env) {
+  const fid=new URL(req.url).pathname.split("/").pop();
+  const fd=await env.CHAT.get(`file_${fid}`,"json");
+  if(!fd) return json({ok:false,error:"Not found"},404);
+  const d=atob(fd.data), b=new Uint8Array(d.length);
+  for(let i=0;i<d.length;i++) b[i]=d.charCodeAt(i);
+  return new Response(b,{headers:{"Content-Type":fd.type||"application/octet-stream","Content-Disposition":`inline;filename="${fd.name}"`,...CORS}});
 }
 
-async function handleGetFile(request, env) {
-  const url = new URL(request.url);
-  const fileId = url.pathname.split("/").pop();
-  const fileData = await env.CHAT.get(`file_${fileId}`, "json");
-  if (!fileData) return jsonResponse({ ok: false, error: "Not found" }, 404);
-
-  const data = atob(fileData.data);
-  const bytes = new Uint8Array(data.length);
-  for (let i = 0; i < data.length; i++) bytes[i] = data.charCodeAt(i);
-
-  return new Response(bytes, {
-    headers: {
-      "Content-Type": fileData.type || "application/octet-stream",
-      "Content-Disposition": `inline; filename="${fileData.name}"`,
-      ...CORS
-    }
-  });
-}
-
-// ===== POST /api/ai (direct call) =====
-async function handleAI(request, env) {
-  let body;
-  try { body = await request.json(); } catch(e) {
-    return jsonResponse({ ok: false, error: "Invalid JSON" }, 400);
-  }
-
-  const model = body.model || "@cf/meta/llama-3.1-8b-instruct-fp8";
-  const messages = body.messages || [];
-
-  if (!env.AI) {
-    return jsonResponse({ ok: false, error: "AI binding not configured" }, 501);
-  }
-
-  try {
-    const response = await env.AI.run(model, { messages, max_tokens: body.max_tokens || 256, temperature: body.temperature || 0.7 });
-    return jsonResponse({ ok: true, response, model });
-  } catch(e) {
-    return jsonResponse({ ok: false, error: e.message }, 500);
-  }
+// ===== POST /api/ai (direct) =====
+async function hAI(req, env) {
+  try{
+    const b=await req.json();
+    if(!env.AI) return json({ok:false,error:"AI not configured"},501);
+    const r=await env.AI.run(b.model||"@cf/meta/llama-3.1-8b-instruct-fp8",{messages:b.messages||[],max_tokens:b.max_tokens||256,temperature:b.temperature||0.7});
+    return json({ok:true,response:r,model:b.model});
+  }catch(e){return json({ok:false,error:e.message},500);}
 }
 
 // ===== ROUTER =====
 export default {
-  async fetch(request, env, ctx) {
-    if (request.method === "OPTIONS") return handleOptions();
-
-    const url = new URL(request.url);
-    const path = url.pathname;
-    const m = request.method;
-
-    try {
-      if (path === "/api/msg" && m === "GET") return await handleGetMessages(request, env);
-      if (path === "/api/send" && m === "POST") return await handleSendMessage(request, env, ctx);
-      if (path === "/api/agent-send" && m === "POST") return await handleSendAgentMessage(request, env);
-      if (path === "/api/agents" && m === "GET") return await handleGetAgents(request, env);
-      if (path === "/api/config" && (m === "GET" || m === "POST")) return await handleConfig(request, env);
-      if (path === "/api/upload" && m === "POST") return await handleUpload(request, env);
-      if (path.startsWith("/api/file/") && m === "GET") return await handleGetFile(request, env);
-      if (path === "/api/ai" && m === "POST") return await handleAI(request, env);
-
-      return jsonResponse({ ok: false, error: "Not found" }, 404);
-    } catch (e) {
-      return jsonResponse({ ok: false, error: e.message }, 500);
-    }
+  async fetch(req, env, ctx) {
+    if(req.method==="OPTIONS") return hOpt();
+    const u=new URL(req.url), p=u.pathname, m=req.method;
+    try{
+      if(p==="/api/msg"&&m==="GET") return await hMsg(req,env);
+      if(p==="/api/send"&&m==="POST") return await hSend(req,env,ctx);
+      if(p==="/api/heartbeat"&&m==="GET") return await hHeartbeat(req,env,ctx);
+      if(p==="/api/agents"&&m==="GET") return await hAgents(req,env);
+      if(p==="/api/config"&&(m==="GET"||m==="POST")) return await hConfig(req,env);
+      if(p==="/api/upload"&&m==="POST") return await hUpload(req,env);
+      if(p.startsWith("/api/file/")&&m==="GET") return await hGetFile(req,env);
+      if(p==="/api/ai"&&m==="POST") return await hAI(req,env);
+      return json({ok:false,error:"Not found"},404);
+    }catch(e){return json({ok:false,error:e.message},500);}
   }
 };
